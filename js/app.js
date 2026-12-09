@@ -86,6 +86,12 @@ for (const g of NITA) for (const c of g) {
   if (!NITA_MAP.has(c)) NITA_MAP.set(c, new Set());
   for (const d of g) if (d !== c) NITA_MAP.get(c).add(d);
 }
+// 書き順をまちがえやすい漢字 → { n: 注意する画, t: ポイント }
+const KAKIJUN_MAP = new Map(KAKIJUN.filter(([k]) => STROKES[k]).map(([k, n, t]) => [k, { n, t }]));
+const kakijunTip = (c, n) => {
+  const x = KAKIJUN_MAP.get(c);
+  return x ? `<div class="tipbox"><b>書き順のポイント</b>${esc(x.t)}</div>` : '';
+};
 const DOU_WORDS = new Set();
 for (const [, list] of [...DOUON, ...DOUKUN]) for (const [w] of list) DOU_WORDS.add(w);
 const isRealWord = w => WORD_MAP.has(w) || DOU_WORDS.has(w);
@@ -196,7 +202,7 @@ function writeDistractors(x) {
 
 // ───────── 問題づくり ─────────
 const TYPE_LABEL = {
-  yomi: '読み', kaki: '書き取り', imi: '意味', kakijun: '書き順・画数',
+  yomi: '読み', kaki: '書き取り', imi: '意味', kakijun: '書き順・画数', jun: 'まちがえやすい書き順',
   yoji: '四字熟語', taigi: '対義語・類義語', douon: '同音異義語・同訓異字',
   nandoku: '難読・特別な読み', okuri: '送りがな', kousei: '熟語の構成', goji: '誤字訂正',
 };
@@ -253,15 +259,16 @@ const MAKERS = {
       for (const d of shuffle([-2, -1, 1, 2, 3, -3])) { const t = v + d; if (t >= lo && t !== v) set.add(t); if (set.size >= 3) break; }
       return [...set];
     };
+    const trap = KAKIJUN_MAP.get(id);
     if (Math.random() < 0.6 && n >= 3) {
-      const i = 1 + Math.floor(Math.random() * n);
+      const i = trap && Math.random() < 0.6 ? trap.n : 1 + Math.floor(Math.random() * n);
       const wrongs = near(i, 1).filter(t => t <= n);
       for (let t = 1; wrongs.length < 3 && t <= n; t++) if (t !== i && !wrongs.includes(t)) wrongs.push(t);
       const { choices, answer } = mkChoices(i, wrongs.slice(0, 3));
       const prompt = `<div class="qtext">赤いところは何画目に書くかな？</div>${kanjiSVG(id, { cls: 'qsvg', highlight: i - 1 })}`;
       return {
         prompt, choices: choices.map(v => `${v}画目`), answer,
-        explain: `<div class="ans">${esc(id)}　${i}画目<span class="muted">（全部で${n}画）</span></div>${kanjiSVG(id, { numbers: true, highlight: i - 1 })}${kanjiChips([id])}`,
+        explain: `<div class="ans">${esc(id)}　${i}画目<span class="muted">（全部で${n}画）</span></div>${kakijunTip(id)}${kanjiSVG(id, { numbers: true, highlight: i - 1 })}${kanjiChips([id])}`,
         kanji: [id], label: `${id}の${i}画目`,
       };
     }
@@ -269,9 +276,33 @@ const MAKERS = {
     const prompt = `<div class="qtext">この漢字の総画数は？</div><div class="qbig" style="font-size:96px">${esc(id)}</div>`;
     return {
       prompt, choices: choices.map(v => `${v}画`), answer,
-      explain: `<div class="ans">${esc(id)}　${n}画</div><div class="exp">${esc(e.m)}</div>${kanjiSVG(id, { numbers: true })}${kanjiChips([id])}`,
+      explain: `<div class="ans">${esc(id)}　${n}画</div><div class="exp">${esc(e.m)}</div>${kakijunTip(id)}${kanjiSVG(id, { numbers: true })}${kanjiChips([id])}`,
       kanji: [id], label: `${id}の画数`,
     };
+  },
+  // まちがえやすい書き順：注意する画について出題する
+  jun(id) {
+    const { n } = KAKIJUN_MAP.get(id);
+    const N = STROKES[id].length;
+    const explain = `<div class="ans">${esc(id)}　${n}画目<span class="muted">（全部で${N}画）</span></div>${kakijunTip(id)}${kanjiSVG(id, { numbers: true, highlight: n - 1 })}${kanjiChips([id])}`;
+    // まちがえやすいのは、となり合った画。近い画ほどまちがいの選択肢に選ばれやすくする
+    const near = [];
+    for (let d = 1; d < N; d++) for (const t of shuffle([n - d, n + d])) if (t >= 1 && t <= N) near.push(t);
+    const wrongs = [];
+    for (const t of near) { if (wrongs.length >= 3) break; if (Math.random() < 0.8 || near.length - near.indexOf(t) <= 3 - wrongs.length) wrongs.push(t); }
+    if (Math.random() < 0.55 && N >= 2) {
+      const { choices, answer } = mkChoices(n, wrongs);
+      const prompt = `<div class="qtext">「<span class="k" style="font-size:26px">${esc(id)}</span>」の <b>${n}画目</b> はどれかな？</div><div class="qhint">赤いところが${n}画目になっているものをえらぼう（全部で${N}画）</div>`;
+      return {
+        prompt, choices: choices.map(i => kanjiSVG(id, { highlight: i - 1, cls: 'csvg' })), html: true, answer,
+        answerText: `${answer + 1}番`, explain, kanji: [id], label: `${id}の${n}画目`,
+      };
+    }
+    const nums = wrongs.slice();
+    for (let t = 1; nums.length < 3 && t <= N; t++) if (t !== n && !nums.includes(t)) nums.push(t);
+    const { choices, answer } = mkChoices(n, nums.slice(0, 3));
+    const prompt = `<div class="qtext">書き順に注意！ 赤いところは何画目に書くかな？</div>${kanjiSVG(id, { cls: 'qsvg', highlight: n - 1 })}`;
+    return { prompt, choices: choices.map(v => `${v}画目`), answer, explain, kanji: [id], label: `${id}の${n}画目` };
   },
   yoji(id) {
     const [w, r, m, bi, wrongs] = YOJI[+id];
@@ -390,6 +421,7 @@ function difficulty(key) {
   if (['nandoku', 'okuri', 'goji', 'kousei', 'yoji', 'douon'].includes(type)) return 3;
   if (type === 'taigi') return 2;
   if (type === 'kakijun') return (BY_CHAR.get(id) || { lv: 2 }).lv;
+  if (type === 'jun') return 3;
   const x = WORD_MAP.get(id);
   return x ? x.dl : 2;
 }
@@ -405,6 +437,7 @@ function keysFor(type) {
     case 'yomi': case 'imi': return poolWords().map(x => `${type}:${x.w}`);
     case 'kaki': return poolWords().map(x => `kaki:${x.w}`);
     case 'kakijun': return poolKanji().map(e => `kakijun:${e.k}`);
+    case 'jun': return [...KAKIJUN_MAP.keys()].map(k => `jun:${k}`);
     case 'yoji': return YOJI.map((_, i) => `yoji:${i}`);
     case 'taigi': return [...TAIGI.map((_, i) => `taigi:t${i}`), ...RUIGI.map((_, i) => `taigi:r${i}`)];
     case 'douon': {
@@ -441,8 +474,8 @@ function buildKeys(mode) {
   if (mode === 'weak') return shuffle(Object.keys(SAVE.weak)).slice(0, n);
   if (mode === 'mix' || mode.startsWith('cat:')) {
     const types = mode.startsWith('cat:') ? CAT_MAP.get(mode.slice(4))[5] : level() === 3
-      ? ['kaki', 'kaki', 'yomi', 'nandoku', 'okuri', 'goji', 'kousei', 'douon', 'yoji', 'kakijun', 'imi', 'taigi']
-      : ['yomi', 'kaki', 'kaki', 'yomi', 'imi', 'kakijun', 'yoji', 'taigi', 'douon', 'okuri', 'kousei'];
+      ? ['kaki', 'kaki', 'yomi', 'nandoku', 'okuri', 'goji', 'kousei', 'douon', 'yoji', 'kakijun', 'jun', 'imi', 'taigi']
+      : ['yomi', 'kaki', 'kaki', 'yomi', 'imi', 'kakijun', 'jun', 'yoji', 'taigi', 'douon', 'okuri', 'kousei'];
     const used = new Set();
     const out = [];
     for (let i = 0; i < n * 4 && out.length < n; i++) {
@@ -455,7 +488,7 @@ function buildKeys(mode) {
   if (mode.startsWith('one:')) {
     const c = mode.slice(4);
     const e = BY_CHAR.get(c);
-    const ks = [`kakijun:${c}`, `kakijun:${c}`];
+    const ks = KAKIJUN_MAP.has(c) ? [`jun:${c}`, `jun:${c}`, `kakijun:${c}`] : [`kakijun:${c}`, `kakijun:${c}`];
     for (const [w] of e.w) ks.push(`yomi:${w}`, `kaki:${w}`, `imi:${w}`);
     return shuffle(ks).slice(0, Math.max(n, 6));
   }
@@ -583,7 +616,8 @@ const CATS = [
   ['read', '読', '#e58a22', '読み', '熟語の読み・難読語', ['yomi', 'yomi', 'nandoku']],
   ['write', '書', '#2e9d5b', '書き', '書き取り・送りがな・誤字訂正', ['kaki', 'kaki', 'kaki', 'okuri', 'goji']],
   ['word', '語', '#8a5cc7', 'ことば', '意味・四字熟語・対義語・同音異義語・熟語の構成', ['imi', 'yoji', 'taigi', 'douon', 'kousei']],
-  ['stroke', '画', '#d6453b', '書き順・画数', '赤い画は何画目？ 総画数は？', ['kakijun']],
+  ['stroke', '画', '#d6453b', '書き順・画数', '赤い画は何画目？ 総画数は？', ['kakijun', 'kakijun', 'jun']],
+  ['jun', '兆', '#c2410c', 'まちがえやすい書き順', `兆・帯・必・飛・右・左など${KAKIJUN_MAP.size}字の「ここをまちがえる！」をしっかり練習`, ['jun'], true],
 ];
 const CAT_MAP = new Map(CATS.map(c => [c[0], c]));
 function renderHome() {
@@ -605,7 +639,7 @@ function renderHome() {
     ${weakN ? `<button class="weakbtn" data-m="weak"><b>にがて復習</b><span class="badge">${weakN}問</span><small>まちがえた問題をもう一度</small></button>` : ''}
     <h3>分野をえらんで練習</h3>
     <div class="menu">
-      ${CATS.map(([id, ic, col, name, sub]) => `<button data-m="cat:${id}"><span class="ic" style="background:${col}">${ic}</span><b>${name}</b><small>${sub}</small></button>`).join('')}
+      ${CATS.map(([id, ic, col, name, sub, , wide]) => `<button data-m="cat:${id}"${wide ? ' class="wide"' : ''}><span class="ic" style="background:${col}">${ic}</span><b>${name}</b><small>${sub}</small></button>`).join('')}
     </div>
     <h3>調べる・書いて覚える</h3>
     <div class="menu">
@@ -665,15 +699,16 @@ function renderDict() {
     <div class="card">
       <h2>漢字じてん</h2>
       <input class="search" id="q" placeholder="漢字・読み・熟語でさがす（例：けん、経験）" value="${esc(dictFilter.q)}">
-      <div class="seg" id="lvSeg">${[[0, 'すべて'], [1, '★ 基本'], [2, '★★ 標準'], [3, '★★★ 発展']].map(([v, l]) => `<button data-v="${v}" class="${dictFilter.lv === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="muted" style="margin-top:8px">● の色：<span style="color:var(--ok)">●</span> よくできた <span style="color:var(--warn)">●</span> もう少し <span style="color:var(--ng)">●</span> にがて</div>
+      <div class="seg" id="lvSeg">${[[0, 'すべて'], [1, '★ 基本'], [2, '★★ 標準'], [3, '★★★ 発展'], [9, '書き順注意']].map(([v, l]) => `<button data-v="${v}" class="${dictFilter.lv === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="muted" style="margin-top:8px"><i class="junmark" style="position:static">順</i> 書き順をまちがえやすい漢字　● の色：<span style="color:var(--ok)">●</span> よくできた <span style="color:var(--warn)">●</span> もう少し <span style="color:var(--ng)">●</span> にがて</div>
     </div>
     <div class="grid" id="kgrid"></div>`;
   const draw = () => {
-    const list = KANJI.filter(e => (!dictFilter.lv || e.lv === dictFilter.lv) && matchKanji(e, dictFilter.q.trim()));
+    const lvOk = e => !dictFilter.lv || (dictFilter.lv === 9 ? KAKIJUN_MAP.has(e.k) : e.lv === dictFilter.lv);
+    const list = KANJI.filter(e => lvOk(e) && matchKanji(e, dictFilter.q.trim()));
     $('#kgrid').innerHTML = list.length ? list.map(e => {
       const m = masteryClass(e.k);
-      return `<a href="#/kanji/${encodeURIComponent(e.k)}">${e.k}<span class="lv">${'★'.repeat(e.lv)}</span>${m ? `<i class="dot ${m}"></i>` : ''}</a>`;
+      return `<a href="#/kanji/${encodeURIComponent(e.k)}">${e.k}<span class="lv">${'★'.repeat(e.lv)}</span>${m ? `<i class="dot ${m}"></i>` : ''}${KAKIJUN_MAP.has(e.k) ? '<i class="junmark" title="書き順注意">順</i>' : ''}</a>`;
     }).join('') : '<div class="empty" style="grid-column:1/-1">見つかりませんでした</div>';
   };
   $('#q').oninput = ev => { dictFilter.q = ev.target.value; draw(); };
@@ -714,6 +749,7 @@ function renderKanji(c) {
             <dt>訓読み</dt><dd>${kun}</dd>
             <dt>意味</dt><dd>${esc(e.m)}</dd>
           </dl>
+          ${KAKIJUN_MAP.has(c) ? `<div class="tipbox"><b>書き順に注意！</b>${esc(KAKIJUN_MAP.get(c).t)}<div style="margin-top:6px"><button class="btn small" id="pTrap">注意する画（${KAKIJUN_MAP.get(c).n}画目）を見る</button></div></div>` : ''}
           ${nita.length ? `<h3>形の似た漢字に注意</h3>${kanjiChips(nita)}` : ''}
           <div class="pbtns" style="justify-content:flex-start;margin-top:14px">
             <a class="btn small pri" href="#/practice/${encodeURIComponent(c)}" style="text-decoration:none">✍ なぞって練習</a>
@@ -754,6 +790,18 @@ function renderKanji(c) {
     $('#pNum').classList.toggle('blue', showNum);
   };
   $('#oneQuiz').onclick = () => startQuiz('one:' + c);
+  if ($('#pTrap')) $('#pTrap').onclick = async () => {
+    // 注意する画の手前まで表示してから、その画だけをゆっくり書く
+    const t = KAKIJUN_MAP.get(c).n - 1;
+    player.stop();
+    const token = ++player.token;
+    player.setShown(t);
+    player.shown = t;
+    await sleep(350);
+    if (token !== player.token) return;
+    await player.drawOne(t, token);
+    if (token === player.token) player.shown = t + 1;
+  };
   state.cleanup = () => player.stop();
   setTimeout(() => player.play(), 250);
 }
@@ -835,6 +883,7 @@ function renderPractice(c) {
         <canvas id="pc"></canvas>
       </div>
       <div class="pmsg" id="pmsg">1画目から書いてみよう</div>
+      <div id="ptip">${KAKIJUN_MAP.has(c) ? '<div class="muted" style="text-align:center">書き順をまちがえやすい漢字です。気をつけて書こう</div>' : ''}</div>
       <div class="pbtns">
         <button class="btn small" id="hintBtn">ヒント</button>
         <button class="btn small" id="againBtn">はじめから</button>
@@ -916,7 +965,10 @@ function renderPractice(c) {
     miss++;
     missHere++;
     if (res.why === 'reverse') msg(`${cur + 1}画目：書く向きが逆だよ`, 'ng');
-    else if (res.why === 'order') msg(`書き順がちがうよ！ それは${res.j + 1}画目。先に${cur + 1}画目を書こう`, 'ng');
+    else if (res.why === 'order') {
+      msg(`書き順がちがうよ！ それは${res.j + 1}画目。先に${cur + 1}画目を書こう`, 'ng');
+      if (KAKIJUN_MAP.has(c)) $('#ptip').innerHTML = kakijunTip(c);
+    }
     else msg(`${cur + 1}画目がちがうみたい。もう一度`, 'ng');
     if (missHere >= 2) showHint();
   };
@@ -964,13 +1016,13 @@ function renderQuiz() {
   const q = Q.qs[Q.idx];
   const done = Q.answers[Q.idx];
   const write = q.writable && SAVE.settings.answer === 'write';
-  const cls = ['choices', q.kfont ? 'kfont' : '', q.text ? 'text one' : ''].join(' ');
+  const cls = ['choices', q.kfont ? 'kfont' : '', q.text ? 'text one' : '', q.html ? 'svgc' : ''].join(' ');
   app.innerHTML = `
     <div class="qhead"><span class="qtype">${esc(modeTitle(Q.mode))}</span><div class="bar"><i style="width:${(Q.idx / Q.qs.length) * 100}%"></i></div><span class="qtype">${Q.idx + 1} / ${Q.qs.length}</span></div>
     <div class="card">
       <div class="qtype" style="margin-bottom:4px">【${TYPE_LABEL[q.type]}】</div>
       ${q.prompt}
-      ${q.tapHTML ? `<div class="qsent tapsent" id="choices">${q.tapHTML}</div>` : write ? `<div class="padwrap" id="padwrap"></div>` : `<div class="${cls}" id="choices">${q.choices.map((c, i) => `<button data-i="${i}"><span class="n">${i + 1}</span>${esc(c)}</button>`).join('')}</div>`}
+      ${q.tapHTML ? `<div class="qsent tapsent" id="choices">${q.tapHTML}</div>` : write ? `<div class="padwrap" id="padwrap"></div>` : `<div class="${cls}" id="choices">${q.choices.map((c, i) => `<button data-i="${i}"><span class="n">${i + 1}</span>${q.html ? c : esc(c)}</button>`).join('')}</div>`}
       <div id="fb"></div>
     </div>`;
   if (write) setupWritePad(q, done);
@@ -1004,7 +1056,7 @@ function showFeedback(ok, i) {
     else if (j === i) b.classList.add('ng');
   });
   const last = Q.idx === Q.qs.length - 1;
-  $('#fb').innerHTML = `<div class="fb"><div class="mark ${ok ? 'ok' : 'ng'}">${ok ? '◎ 正解！' : '× ざんねん'}</div>${ok ? '' : `<div class="muted">正しい答え：<b>${esc(q.choiceLabel ? q.label : q.choices[q.answer])}</b></div>`}${q.explain}</div>
+  $('#fb').innerHTML = `<div class="fb"><div class="mark ${ok ? 'ok' : 'ng'}">${ok ? '◎ 正解！' : '× ざんねん'}</div>${ok ? '' : `<div class="muted">正しい答え：<b>${esc(q.answerText || (q.choiceLabel ? q.label : q.choices[q.answer]))}</b></div>`}${q.explain}</div>
     <div class="nextrow"><button class="btn pri" id="nextQ">${last ? '結果を見る' : 'つぎの問題 →'}</button></div>`;
   $('#nextQ').onclick = nextQ;
 }
